@@ -15,9 +15,10 @@
 **MyReactAgent** 是一个从零开始、纯手工实现的 ReAct Agent 框架，目标是对标 LangChain / LangGraph / OpenAI Agents SDK 等主流框架。
 
 **核心约束**：
-- 只允许使用 `openai` SDK 等基础模型调用库
+- 只允许使用 `openai` SDK、`litellm` 等基础模型调用库
 - **禁止**使用任何 Agent 框架库（LangChain、LangGraph、agents-python、Google ADK、AutoGen、CrewAI 等）
-- 支持所有兼容 OpenAI 协议的 LLM 提供商（只需修改 `base_url`）
+- Phase 1：通过 `base_url` 支持 OpenAI 协议兼容提供商
+- Phase 2 起：通过 `litellm` 支持 Anthropic Claude、Google Gemini、Cohere、AWS Bedrock 等非 OpenAI 原生协议提供商
 
 **双重目标**：
 1. **学习**：通过手动实现理解 Agent 框架底层机制，代码可读性优先
@@ -30,7 +31,8 @@
 | 类别 | 选型 |
 |------|------|
 | 编程语言 | Python 3.11+ |
-| LLM 调用 | `openai` SDK（兼容所有 OpenAI 协议提供商） |
+| LLM 调用（核心） | `openai` SDK（OpenAI 及兼容协议提供商） |
+| LLM 调用（扩展） | `litellm`（可选，Phase 2 前置；支持 100+ provider） |
 | 数据验证 | `pydantic` v2 |
 | 向量存储 | `chromadb`（默认）/ `faiss-cpu`（可选） |
 | 异步框架 | `asyncio`（Phase 2 起引入） |
@@ -46,6 +48,14 @@
 **目标**：跑通核心 ReAct 循环，代码清晰可读
 
 **完成标志**：`examples/01_basic_tool_use.py` 端到端运行成功
+
+### Phase 1.5（前置任务）— 多 Provider 模型支持（litellm 接入）
+
+**目标**：LLMClient 升级为后端无关接口，接入 litellm 支持 Anthropic、Gemini 等非 OpenAI 原生 provider
+
+**完成标志**：`ReactAgent(model="anthropic/claude-opus-4-7")` 可正常运行，现有 OpenAI 测试全部兼容
+
+**性质**：独立于 Phase 2 的前置任务，仅改动 `LLMClient`，不影响 Agent 架构
 
 ### Phase 2 — 流式响应 + 多 Agent（引入 async）
 
@@ -77,11 +87,11 @@
 
 ## 项目宪法
 
-完整的 17 条宪法原则见 `.specify/memory/constitution.md`。
+完整的 18 条宪法原则见 `.specify/memory/constitution.md`。
 
 **宪法摘要（开发时须遵守）**：
 1. 可读性优先，分阶段质量标准
-2. 最小化依赖，每个依赖需有充分理由
+2. 最小化依赖，每个依赖需有充分理由（litellm 已列为官方背书目标）
 3. 显式优于隐式，禁止魔法行为
 4. 层次边界不可越界（utils → tools → llm/memory → agent → server）
 5. 接口从第一阶段预留，实现逐阶段递进
@@ -97,6 +107,7 @@
 15. 安全边界：Prompt Injection 防护 + 工具权限分级
 16. 生态兼容：MCP 协议 + Skill 打包 + 多模态输入（Phase 1 预留 Union schema，Phase 4 实现）
 17. ReAct 循环终止规范：主终止信号 / 安全兜底 / NextStep 枚举模式
+18. 模型后端可插拔：LLMClient 后端无关，litellm optional dep，`provider/model` 命名规范
 
 ---
 
@@ -129,11 +140,51 @@ python examples/02_memory_agent.py
 ### 环境变量
 
 ```bash
+# ── OpenAI / OpenAI 兼容提供商（Phase 1）────────────────────────
 OPENAI_API_KEY=...          # OpenAI API Key
-OPENAI_BASE_URL=...         # 可选：覆盖为其他 OpenAI 兼容提供商
-OPENAI_MODEL=gpt-4o-mini    # 默认模型
-RUN_INTEGRATION_TESTS=1     # 启用集成测试
+OPENAI_BASE_URL=...         # 可选：覆盖为其他 OpenAI 兼容提供商（如 DeepSeek、Qwen）
+OPENAI_MODEL=gpt-4o-mini    # 默认模型（不含 / 的名称走 openai SDK）
+
+# ── 非 OpenAI 原生 Provider（Phase 1.5+，需安装 litellm）────────
+ANTHROPIC_API_KEY=...       # Anthropic Claude（model="anthropic/claude-opus-4-7"）
+GEMINI_API_KEY=...          # Google Gemini（model="gemini/gemini-2.5-flash"）
+COHERE_API_KEY=...          # Cohere（model="cohere/command-r-plus"）
+# 其他 provider 参见：https://docs.litellm.ai/docs/providers
+
+# ── 测试与调试 ──────────────────────────────────────────────────
+RUN_INTEGRATION_TESTS=1     # 启用集成测试（需真实 API Key）
+LITELLM_LOG=DEBUG           # 可选：litellm 详细日志
 ```
+
+### 模型命名规范
+
+| 格式 | 示例 | 后端 | 安装要求 |
+|------|------|------|---------|
+| `model-name`（无斜杠） | `gpt-4o-mini`、`o3` | openai SDK | 仅需核心包 |
+| `provider/model` | `anthropic/claude-opus-4-7` | litellm | `pip install myreactagent[litellm]` |
+| `provider/model` | `gemini/gemini-2.5-flash` | litellm | 同上 |
+| `provider/model` | `cohere/command-r-plus` | litellm | 同上 |
+
+传入 `provider/model` 格式但未安装 litellm 时，框架抛出带安装指引的异常。
+
+---
+
+## 虚拟环境铁律
+
+**所有 `pip install`、`python` 执行、`pytest` 运行，必须在项目虚拟环境中进行。**
+
+```bash
+# 首次创建（项目根目录）
+python -m venv .venv
+
+# 每次进入（macOS/Linux）
+source .venv/bin/activate
+
+# 验证（应显示 .venv 路径，而非 /opt/miniconda3 或系统 Python）
+which python
+```
+
+**禁止**向全局 conda 环境或系统 Python 安装依赖。如果 `which python` 显示的不是项目 `.venv` 路径，必须先激活虚拟环境再执行任何命令。
 
 ---
 
@@ -146,8 +197,8 @@ RUN_INTEGRATION_TESTS=1     # 启用集成测试
 <!-- SPECKIT START -->
 ## 当前功能计划
 
-**功能**: Phase 1 MVP — ReAct Agent 核心框架  
-**分支**: `001-phase1-mvp-prototype`  
-**计划文档**: `specs/001-phase1-mvp-prototype/plan.md`  
-**规范文档**: `specs/001-phase1-mvp-prototype/spec.md`
+**功能**: LiteLLM 多 Provider 模型后端接入（Phase 2 前置任务）  
+**分支**: `002-litellm-multi-provider`  
+**计划文档**: `specs/002-litellm-multi-provider/plan.md`  
+**规范文档**: `specs/002-litellm-multi-provider/spec.md`
 <!-- SPECKIT END -->

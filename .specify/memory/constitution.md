@@ -1,13 +1,20 @@
 <!--
 同步影响报告
 ============
-版本变更：1.0.0 → 1.1.0 → 1.1.1 → 1.2.0 → 1.3.0 → 1.3.1
+版本变更：1.0.0 → 1.1.0 → 1.1.1 → 1.2.0 → 1.3.0 → 1.3.1 → 1.4.0
 版本说明：
   1.1.0：基于竞品调研报告细化 4 条已有原则，新增原则 XVII。
   1.1.1：去除宪法中引用的具体实现细节（内部方法名、文件路径、代码块），改为约束性描述。
   1.2.0：原则 VI 将 Callback Hook 名称对齐 spec：on_llm_call → on_llm_start、on_llm_response → on_llm_end、on_tool_call → on_tool_start、on_tool_result → on_tool_end。
   1.3.0：原则 VI 将钩子名称 on_agent_finish 改为 on_agent_end；原则 IX 新增 Phase 1 豁免子句（SDK max_retries=3 满足基础重试要求）。
   1.3.1：原则 VII 明确区分"Phase 1 Python 回调层事件名"与"Phase 4 SSE 协议层事件名"两套命名体系，消除之前版本中两层命名混用导致的歧义；ReactAgent 新增 api_key 构造参数（宪法 III 显式配置要求）。
+  1.4.0：原则 II 将 litellm 列为官方背书集成目标；新增原则 XVIII（模型后端可插拔），定义 LLMClient 后端无关契约、model 命名规范、optional dependency 原则与接口稳定性保证。
+
+新增原则（1.4.0）：
+  - XVIII（模型后端可插拔）：LLMClient 后端无关契约、provider/model 命名规范、litellm optional dependency、接口稳定性保证
+
+修改原则（1.4.0）：
+  - II（最小化依赖）：在官方背书集成目标中显式列入 litellm
 
 修改原则（1.1.0）：
   - VII（统一事件格式）：envelope 新增 run_id / span_id 字段；事件类型补充 memory_read / memory_write
@@ -51,7 +58,7 @@ Every public class, function, and module MUST be self-describing through naming 
 Every external dependency MUST satisfy at least one of these criteria before being added:
 1. The feature is impossible or prohibitively complex without it (e.g., `openai` SDK).
 2. It replaces more than 200 lines of correctness-critical code (e.g., `pydantic` for validation).
-3. It is an officially endorsed integration target (e.g., `chromadb` for vector storage).
+3. It is an officially endorsed integration target (e.g., `chromadb` for vector storage, `litellm` for multi-provider LLM routing).
 
 Convenience-only dependencies (pretty printing, config helpers, etc.) MUST NOT be added to core packages. They MAY appear in optional extras (`pyproject.toml [optional-dependencies]`). The dependency list MUST be reviewed at every phase boundary.
 
@@ -226,6 +233,23 @@ ReAct 循环的终止逻辑 MUST 遵循以下优先级顺序，不得随意简�
 
 **实现模式**：MUST 使用枚举类型封装每步的循环走向，将四种状态（终止输出、继续循环、移交控制权、人工中断）显式建模为独立类型，取代字符串条件判断。四种状态类型的完整定义 MUST 在 Phase 1 建立，移交控制权和人工中断类型在 Phase 1 中可为占位实现，但类型定义不得缺失。
 
+### XVIII. 模型后端可插拔（Pluggable Model Backends）
+
+框架的 LLM 客户端层 MUST 从 Phase 2 起设计为后端无关接口，以支持 OpenAI 之外的模型提供商（Anthropic Claude、Google Gemini、Cohere、AWS Bedrock 等）：
+
+1. **后端选择**：LLM 客户端 MUST 至少支持两种后端——OpenAI SDK（Phase 1 默认）和 litellm（Phase 2 前置任务引入）。后端选择 MUST 对所有调用方（Agent 代码、工具、回调）完全透明，Agent 代码中 MUST NOT 出现任何 provider 特定逻辑。
+
+2. **model 命名规范**：
+   - OpenAI 原生模型保持现有格式，无需前缀（如 `gpt-4o-mini`、`o3`）
+   - 非 OpenAI provider 采用 litellm 的 `provider/model` 格式（如 `anthropic/claude-opus-4-7`、`gemini/gemini-2.5-flash`、`cohere/command-r-plus`）
+   - LLM 客户端 MUST 通过检测 model 名称中是否包含 `/` 来自动选择后端，无需调用方显式指定
+
+3. **Optional Dependency**：litellm MUST 声明为可选依赖（`pip install myreactagent[litellm]`）。核心包在未安装 litellm 时 MUST 仍可正常运行（仅支持 OpenAI 格式模型）。当用户传入 `provider/model` 格式但未安装 litellm 时，框架 MUST 抛出带有明确安装指引的异常，而非静默失败。
+
+4. **接口稳定性**：LLM 客户端的公共接口（同步 `chat()` / `chat_stream()`，以及 Phase 2 引入的异步对应方法）MUST 在切换后端时保持签名不变。所有调用方将 LLM 客户端视为黑盒，不得依赖任何后端的实现细节。
+
+5. **异步对等性**：litellm 集成时（Phase 2 前置），同步和异步变体 MUST 对所有后端均可用。任何后端实现在异步上下文中 MUST NOT 阻塞事件循环。
+
 ---
 
 ## Development Standards
@@ -267,4 +291,4 @@ This constitution supersedes all other written or verbal project conventions. In
 
 **Version Policy**: Versions follow semantic versioning (`MAJOR.MINOR.PATCH`). The version on this file is the authoritative source; all templates reference "current constitution" implicitly.
 
-**Version**: 1.3.1 | **Ratified**: 2026-05-07 | **Last Amended**: 2026-05-09
+**Version**: 1.4.0 | **Ratified**: 2026-05-07 | **Last Amended**: 2026-05-11
