@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import asyncio
+import functools
 import json
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Iterator
+from typing import AsyncIterator, Iterator
 
 from myreactagent.callbacks.base import BaseCallbackHandler
 from myreactagent.llm.client import LLMClient
@@ -162,6 +165,92 @@ class ReactAgent:
                 },
                 run_id,
             )
+
+            if result.exception_raised:
+                self._emit(
+                    "on_tool_error",
+                    {
+                        "tool_name": tool_name,
+                        "tool_call_id": tool_call_id,
+                        "error_type": result.error_type,
+                        "error_message": result.error_message,
+                    },
+                    run_id,
+                )
+
+            tool_messages.append(result.to_message())
+
+        return tool_messages
+
+    async def _execute_tool_calls_async(
+        self, tool_calls: list, run_id: str
+    ) -> list[Message]:
+        """异步包装同步工具执行，通过 run_in_executor 避免阻塞 event loop。"""
+        loop = asyncio.get_running_loop()
+        tool_messages: list[Message] = []
+        for tc in tool_calls:
+            tool_name = tc.function.name
+            tool_call_id = tc.id
+            raw_args = tc.function.arguments
+
+            try:
+                args = json.loads(raw_args) if raw_args else {}
+            except json.JSONDecodeError as e:
+                self._emit(
+                    "on_error",
+                    {
+                        "error_type": "JSONDecodeError",
+                        "error_message": str(e),
+                        "context": f"Failed to parse tool call arguments for '{tool_name}'",
+                    },
+                    run_id,
+                )
+                result = ToolResult(
+                    tool_call_id=tool_call_id,
+                    success=False,
+                    error=f"Invalid JSON arguments: {e}",
+                )
+                tool_messages.append(result.to_message())
+                continue
+
+            self._emit(
+                "on_tool_start",
+                {"tool_name": tool_name, "tool_call_id": tool_call_id, "arguments": args},
+                run_id,
+            )
+
+            result = await loop.run_in_executor(
+                None,
+                functools.partial(
+                    self._tools.execute, tool_name, args, tool_call_id=tool_call_id
+                ),
+            )
+
+            self._emit(
+                "on_tool_end",
+                {
+                    "tool_name": tool_name,
+                    "tool_call_id": tool_call_id,
+                    "success": result.success,
+                    "result": result.content if result.success else None,
+                    "error_type": result.error_type if not result.success else None,
+                    "error_message": result.error_message if not result.success else None,
+                },
+                run_id,
+            )
+
+            if result.exception_raised:
+                self._emit(
+                    "on_tool_error",
+                    {
+                        "tool_name": tool_name,
+                        "tool_call_id": tool_call_id,
+                        "error_type": result.error_type,
+                        "error_message": result.error_message,
+                    },
+                    run_id,
+                )
+
             tool_messages.append(result.to_message())
 
         return tool_messages
@@ -342,9 +431,11 @@ class ReactAgent:
                 delta = chunk.choices[0].delta
                 finish_reason = chunk.choices[0].finish_reason or finish_reason
 
-                # 累积文字 token
+                # 无工具调用时立即 yield，实现真实流式输出
                 if delta.content:
                     accumulated_content += delta.content
+                    if not accumulated_tool_calls:
+                        yield delta.content
 
                 # 累积 tool_calls delta（按 index 组装）
                 if delta.tool_calls:
@@ -410,14 +501,13 @@ class ReactAgent:
                     self._emit_overflow_warning(run_id)
                 continue
 
-            # finish_reason == "stop"：逐 token yield 最终答案
+            # finish_reason == "stop"：token 已在流式循环中逐步 yield
             self._memory.add(Message(role="assistant", content=accumulated_content))
             self._emit(
                 "on_agent_end",
                 {"final_answer": accumulated_content, "iterations": iteration + 1},
                 run_id,
             )
-            yield from accumulated_content
             return
 
         # 安全兜底
@@ -449,3 +539,286 @@ class ReactAgent:
             {"final_answer": final_content, "iterations": self.max_iterations},
             run_id,
         )
+
+    async def arun_stream(self, user_message: str) -> AsyncIterator[str]:
+        """异步流式执行，最终答案阶段逐 token yield，工具调用阶段不 yield。"""
+        run_id = str(uuid.uuid4())
+        tool_schemas = self._get_tool_schemas()
+
+        self._check_system_prompt_length(run_id)
+        self._memory.add(Message(role="user", content=user_message))
+
+        self._emit(
+            "on_agent_start",
+            {"user_message": user_message, "system_prompt": self.system_prompt},
+            run_id,
+        )
+
+        for iteration in range(self.max_iterations):
+            messages = self._memory.get_messages()
+
+            self._emit(
+                "on_llm_start",
+                {"messages": [m.to_openai_dict() for m in messages], "tools": tool_schemas, "stream": True},
+                run_id,
+            )
+
+            accumulated_tool_calls: dict[int, dict] = {}
+            accumulated_content = ""
+            finish_reason = None
+
+            async for chunk in self._llm.achat_stream(messages, tools=tool_schemas or None):
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                finish_reason = chunk.choices[0].finish_reason or finish_reason
+
+                if delta.content:
+                    accumulated_content += delta.content
+                    if not accumulated_tool_calls:
+                        yield delta.content
+
+                if delta.tool_calls:
+                    for tc_delta in delta.tool_calls:
+                        idx = tc_delta.index
+                        if idx not in accumulated_tool_calls:
+                            accumulated_tool_calls[idx] = {"id": "", "name": "", "arguments": ""}
+                        if tc_delta.id:
+                            accumulated_tool_calls[idx]["id"] = tc_delta.id
+                        if tc_delta.function and tc_delta.function.name:
+                            accumulated_tool_calls[idx]["name"] = tc_delta.function.name
+                        if tc_delta.function and tc_delta.function.arguments:
+                            accumulated_tool_calls[idx]["arguments"] += tc_delta.function.arguments
+
+            self._emit(
+                "on_llm_end",
+                {
+                    "content": accumulated_content or None,
+                    "tool_calls": list(accumulated_tool_calls.values()) if accumulated_tool_calls else None,
+                    "finish_reason": finish_reason,
+                },
+                run_id,
+            )
+
+            if finish_reason == "tool_calls" and accumulated_tool_calls:
+                tool_call_objs = [
+                    ToolCall(
+                        id=tc["id"],
+                        function=ToolCallFunction(name=tc["name"], arguments=tc["arguments"]),
+                    )
+                    for tc in accumulated_tool_calls.values()
+                ]
+                assistant_msg = Message(
+                    role="assistant",
+                    content=accumulated_content,
+                    tool_calls=tool_call_objs,
+                )
+                self._memory.add(assistant_msg)
+                overflowed = self._memory.last_add_overflowed
+
+                class _RawTC:
+                    def __init__(self, id_: str, name: str, arguments: str):
+                        self.id = id_
+                        self.function = type("F", (), {"name": name, "arguments": arguments})()
+
+                raw_tcs = [
+                    _RawTC(tc["id"], tc["name"], tc["arguments"])
+                    for tc in accumulated_tool_calls.values()
+                ]
+                tool_messages = await self._execute_tool_calls_async(raw_tcs, run_id)
+                for tm in tool_messages:
+                    self._memory.add(tm)
+                    overflowed = overflowed or self._memory.last_add_overflowed
+
+                if overflowed:
+                    self._emit_overflow_warning(run_id)
+                continue
+
+            # finish_reason == "stop"：token 已在流式循环中逐步 yield
+            self._memory.add(Message(role="assistant", content=accumulated_content))
+            self._emit(
+                "on_agent_end",
+                {"final_answer": accumulated_content, "iterations": iteration + 1},
+                run_id,
+            )
+            return
+
+        # 安全兜底
+        self._memory.add(
+            Message(role="user", content="你已达到最大步骤数，请基于当前已有信息给出最终答案。")
+        )
+        messages = self._memory.get_messages()
+        self._emit(
+            "on_llm_start",
+            {"messages": [m.to_openai_dict() for m in messages], "tools": [], "stream": True},
+            run_id,
+        )
+        final_content = ""
+        async for chunk in self._llm.achat_stream(messages, tools=None):
+            if chunk.choices and chunk.choices[0].delta.content:
+                token = chunk.choices[0].delta.content
+                final_content += token
+                yield token
+
+        self._emit(
+            "on_llm_end",
+            {"content": final_content, "tool_calls": None, "finish_reason": "stop"},
+            run_id,
+        )
+        self._memory.add(Message(role="assistant", content=final_content))
+        self._emit(
+            "on_agent_end",
+            {"final_answer": final_content, "iterations": self.max_iterations},
+            run_id,
+        )
+
+    async def arun(self, user_message: str) -> str:
+        """异步执行完整的 ReAct 循环，返回最终答案字符串。"""
+        run_id = str(uuid.uuid4())
+        tool_schemas = self._get_tool_schemas()
+
+        self._check_system_prompt_length(run_id)
+        self._memory.add(Message(role="user", content=user_message))
+
+        self._emit(
+            "on_agent_start",
+            {"user_message": user_message, "system_prompt": self.system_prompt},
+            run_id,
+        )
+
+        for iteration in range(self.max_iterations):
+            messages = self._memory.get_messages()
+
+            self._emit(
+                "on_llm_start",
+                {"messages": [m.to_openai_dict() for m in messages], "tools": tool_schemas, "stream": False},
+                run_id,
+            )
+
+            response = await self._llm.achat(messages, tools=tool_schemas or None)
+            choice = response.choices[0]
+
+            self._emit(
+                "on_llm_end",
+                {
+                    "content": choice.message.content,
+                    "tool_calls": (
+                        [
+                            {"id": tc.id, "name": tc.function.name, "arguments": tc.function.arguments}
+                            for tc in choice.message.tool_calls
+                        ]
+                        if choice.message.tool_calls
+                        else None
+                    ),
+                    "finish_reason": choice.finish_reason,
+                },
+                run_id,
+            )
+
+            next_step = self._decide_next_step(choice.finish_reason)
+
+            if next_step == NextStep.STOP:
+                final_answer = choice.message.content or ""
+                self._memory.add(Message(role="assistant", content=final_answer))
+                self._emit(
+                    "on_agent_end",
+                    {"final_answer": final_answer, "iterations": iteration + 1},
+                    run_id,
+                )
+                return final_answer
+
+            if next_step in (NextStep.HANDOFF, NextStep.INTERRUPT):
+                raise NotImplementedError(
+                    f"NextStep.{next_step.name} is not implemented until "
+                    f"{'Phase 2' if next_step == NextStep.HANDOFF else 'Phase 4'}"
+                )
+
+            if next_step == NextStep.CONTINUE:
+                raw_tcs = choice.message.tool_calls or []
+                tool_call_objs = [
+                    ToolCall(
+                        id=tc.id,
+                        function=ToolCallFunction(
+                            name=tc.function.name,
+                            arguments=tc.function.arguments,
+                        ),
+                    )
+                    for tc in raw_tcs
+                ]
+                assistant_msg = Message(
+                    role="assistant",
+                    content=choice.message.content or "",
+                    tool_calls=tool_call_objs,
+                )
+                self._memory.add(assistant_msg)
+                overflowed = self._memory.last_add_overflowed
+
+                tool_messages = await self._execute_tool_calls_async(raw_tcs, run_id)
+                for tm in tool_messages:
+                    self._memory.add(tm)
+                    overflowed = overflowed or self._memory.last_add_overflowed
+
+                if overflowed:
+                    self._emit_overflow_warning(run_id)
+
+        # 安全兜底（宪法 XVII）
+        self._memory.add(
+            Message(role="user", content="你已达到最大步骤数，请基于当前已有信息给出最终答案。")
+        )
+        messages = self._memory.get_messages()
+        self._emit(
+            "on_llm_start",
+            {"messages": [m.to_openai_dict() for m in messages], "tools": tool_schemas, "stream": False},
+            run_id,
+        )
+
+        final_response = await self._llm.achat(messages, tools=None)
+        final_answer = final_response.choices[0].message.content or ""
+
+        self._emit(
+            "on_llm_end",
+            {
+                "content": final_answer,
+                "tool_calls": None,
+                "finish_reason": final_response.choices[0].finish_reason,
+            },
+            run_id,
+        )
+        self._memory.add(Message(role="assistant", content=final_answer))
+        self._emit(
+            "on_agent_end",
+            {"final_answer": final_answer, "iterations": self.max_iterations},
+            run_id,
+        )
+        return final_answer
+
+    @contextmanager
+    def _set_system_prompt_temporarily(self, new_prompt: str | None):
+        """临时替换 system_prompt 和 memory 中的系统消息，退出时恢复。"""
+        original_prompt = self.system_prompt
+        msg_list = self._memory._messages
+        original_sys_idx = next(
+            (i for i, m in enumerate(msg_list) if m.role == "system"), None
+        )
+        original_sys_msg = msg_list[original_sys_idx] if original_sys_idx is not None else None
+
+        try:
+            self.system_prompt = new_prompt
+            if original_sys_idx is not None and new_prompt:
+                msg_list[original_sys_idx] = Message(role="system", content=new_prompt)
+            elif original_sys_idx is not None and not new_prompt:
+                msg_list.pop(original_sys_idx)
+            elif new_prompt:
+                msg_list.insert(0, Message(role="system", content=new_prompt))
+            yield
+        finally:
+            self.system_prompt = original_prompt
+            current_sys_idx = next(
+                (i for i, m in enumerate(msg_list) if m.role == "system"), None
+            )
+            if original_sys_msg and current_sys_idx is not None:
+                msg_list[current_sys_idx] = original_sys_msg
+            elif original_sys_msg and current_sys_idx is None:
+                msg_list.insert(0, original_sys_msg)
+            elif not original_sys_msg and current_sys_idx is not None:
+                msg_list.pop(current_sys_idx)

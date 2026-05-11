@@ -16,6 +16,7 @@ dependencies = [
 dev = [
     "pytest>=7.0",
     "pytest-mock>=3.0",
+    "pytest-asyncio>=0.23",
 ]
 litellm = [
     "litellm>=1.0",
@@ -27,6 +28,7 @@ include = ["myreactagent*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+asyncio_mode = "auto"
 markers = [
     "integration: requires real API key (deselect with '-m not integration')",
 ]

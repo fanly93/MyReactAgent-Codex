@@ -14,6 +14,7 @@ class ToolResult(BaseModel):
     error: str | None = None       # 失败时的合并错误描述（用于 LLM 消息）
     error_type: str | None = None  # 失败时的异常类名（用于 on_tool_end 载荷）
     error_message: str | None = None  # 失败时的异常消息（用于 on_tool_end 载荷）
+    exception_raised: bool = False  # 工具执行时抛出了未处理异常（区别于主动返回失败）
 
     def to_message(self) -> Message:
         """转换为 role='tool' 的消息，用于加入对话历史。"""

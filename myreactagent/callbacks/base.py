@@ -21,6 +21,9 @@ class BaseCallbackHandler:
     def on_tool_end(self, event: CallbackEvent) -> None:
         pass
 
+    def on_tool_error(self, event: CallbackEvent) -> None:
+        pass
+
     def on_agent_end(self, event: CallbackEvent) -> None:
         pass
 

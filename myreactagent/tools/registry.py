@@ -120,4 +120,5 @@ class ToolRegistry:
                 error=f"{type(e).__name__}: {e}",
                 error_type=type(e).__name__,
                 error_message=str(e),
+                exception_raised=True,
             )

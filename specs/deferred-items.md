@@ -33,14 +33,15 @@
 
 ---
 
-### DI-003 — on_tool_error 独立事件（可选）
+### ~~DI-003 — on_tool_error 独立事件~~ ✅ Phase 2 已完成
 
 **来源**：Phase 1 设计决策（工具异常走 `on_tool_end(success=False)`，非 `on_error`）  
-**代码位置**：`myreactagent/agent/react.py` → `_run_tool_calls()`  
-**当前实现**：工具执行异常通过 `ToolResult(success=False)` + `on_tool_end` 上报，与成功路径共用同一事件。  
-**Phase 2/3 目标**（可选评估）：
-- 评估是否需要新增 `on_tool_error` 独立事件，以便调用方不需要检查 `success` 字段即可区分成功/失败路径
-- 决策依据：Phase 2 多 Agent 场景下，Orchestrator 是否需要单独监听子 Agent 的工具失败
+**完成日期**：2026-05-11  
+**实现位置**：
+- `myreactagent/callbacks/base.py` → 新增 `on_tool_error()` 独立回调方法
+- `myreactagent/schemas/tools.py` → `ToolResult` 新增 `exception_raised: bool` 字段
+- `myreactagent/agent/react.py` → `_run_tool_calls()` 异常路径触发 `on_tool_error` 事件  
+**结论**：`on_tool_error` 作为独立事件实现，调用方无需检查 `success` 字段即可区分工具执行异常路径。
 
 ---
 

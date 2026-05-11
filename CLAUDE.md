@@ -195,10 +195,17 @@ which python
 ---
 
 <!-- SPECKIT START -->
+## 已完成阶段
+
+| 阶段 | 功能 | 分支 | 完成日期 |
+|------|------|------|---------|
+| Phase 1 | MVP 单 Agent + 工具调用（同步） | `001-phase1-mvp-prototype` | 2026-05-09 |
+| Phase 1.5 | 多 Provider 模型支持（litellm 接入） | `002-litellm-multi-provider` | 2026-05-10 |
+| Phase 2 | 流式响应 + 多 Agent 编排（async） | `003-async-multi-agent` | 2026-05-11 |
+
 ## 当前功能计划
 
-**功能**: LiteLLM 多 Provider 模型后端接入（Phase 2 前置任务）  
-**分支**: `002-litellm-multi-provider`  
-**计划文档**: `specs/002-litellm-multi-provider/plan.md`  
-**规范文档**: `specs/002-litellm-multi-provider/spec.md`
+**功能**: 长短期记忆（Phase 3）  
+**下一步**: 运行 `/speckit-specify` 开始 Phase 3 规范编写  
+**参考文档**: `specs/deferred-items.md`（DI-001、DI-002 为 Phase 3 主要延迟项）
 <!-- SPECKIT END -->
