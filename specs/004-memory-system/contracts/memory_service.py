@@ -10,28 +10,35 @@ MyReactAgent Phase 3 — 长期记忆服务公共接口契约
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
+
+from pydantic import BaseModel, Field, field_validator
 
 
 # ── 数据模型 ────────────────────────────────────────────────────────────────
 
 
-@dataclass
-class MemoryEntry:
+class MemoryEntry(BaseModel):
     """
     长期记忆条目。
-    不可变字段：id、user_id、session_id、timestamp
-    可变字段：metadata（供实现类扩展）
+    正式实现位置：myreactagent/schemas/memory.py。
+    所有实现类 MUST 返回该 Pydantic v2 模型或其兼容子类。
     """
     content: str
-    user_id: str                        # 所属用户（强制隔离键，不得为空）
-    session_id: str                     # 来源会话（对应 ReactAgent.run() 的 run_id）
-    id: str = field(default_factory=lambda: str(uuid4()))
-    timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
-    metadata: dict[str, Any] = field(default_factory=dict)
+    user_id: str = Field(..., description="所属用户（强制隔离键，不得为空）")
+    session_id: str = Field(..., description="来源会话（对应 ReactAgent.run() 的 run_id）")
+    id: str = Field(default_factory=lambda: str(uuid4()))
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("user_id", "session_id")
+    @classmethod
+    def must_not_be_empty(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("user_id and session_id must not be empty")
+        return value
 
 
 # ── 抽象接口 ────────────────────────────────────────────────────────────────
@@ -87,6 +94,7 @@ class BaseMemoryService(ABC):
         """
         ...
 
+    @abstractmethod
     async def delete(
         self,
         *,
@@ -99,11 +107,8 @@ class BaseMemoryService(ABC):
         契约：
         - session_id=None：删除该用户所有记忆
         - session_id 非 None：仅删除该会话的记忆
-        - 默认实现抛出 NotImplementedError（实现类自行覆盖）
+        - 所有 Phase 3 内置实现类 MUST 覆盖该方法
         - 外部服务失败时 warning + 静默跳过
         - session_id 不属于该 user_id 时静默跳过（不抛出异常，不返回错误）
         """
-        raise NotImplementedError(
-            f"{self.__class__.__name__} does not implement delete(). "
-            "Override this method if GDPR compliance is required."
-        )
+        ...

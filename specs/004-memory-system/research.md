@@ -87,7 +87,7 @@ class BaseMemoryService(ABC):
 
 **Rationale**:
 - 零外部依赖，开箱即用，符合宪法 II
-- 开发调试场景下已足够；生产环境换 ChromaMemoryService
+- 开发调试场景下已足够；生产环境可按需求替换为任意 `BaseMemoryService` 实现（如 ChromaDB、FAISS、Milvus、Pinecone、Qdrant、pgvector、Redis、PostgreSQL 等）
 - 关键词匹配虽然精度低，但对于"用户问了什么、Agent 答了什么"这类简单召回已够用
 
 **Data structure**:
@@ -98,25 +98,26 @@ _store: dict[str, list[MemoryEntry]] = defaultdict(list)
 
 ---
 
-## Decision 5：向量实现 —— ChromaMemoryService
+## Decision 5：内置可选向量适配器 —— ChromaMemoryService
 
-**Decision**: 使用 `chromadb` in-process 模式（无需独立服务器），通过 `LLMClient.embed()` 获取向量。
+**Decision**: Phase 3 提供 `ChromaMemoryService` 作为内置可选适配器，使用 `chromadb` in-process 模式（无需独立服务器），通过 `LLMClient.embed()` 获取向量；框架核心长期记忆契约仍然是 `BaseMemoryService`，不绑定 ChromaDB。
 
 **Rationale**:
-- chromadb 已在宪法 II 列为"officially endorsed integration target"
-- in-process 模式（`chromadb.Client()`）无需用户安装额外服务，与 Phase 3 单进程目标一致
+- ChromaDB in-process 模式（`chromadb.Client()`）无需用户安装额外服务，适合作为第一批内置适配器和示例实现
 - 通过 LLMClient 的新 `embed()` 方法获取向量，保持后端无关性（可用 OpenAI text-embedding-3-small 或 litellm 兼容的本地模型）
 - 元数据过滤：`where={"user_id": user_id}` 强制用户隔离（FR-011）
+- 选择 ChromaDB 不影响开发者自行实现 `BaseMemoryService` 对接其他向量数据库或非向量存储
 
-**Dependency**: 声明为 `pip install myreactagent[memory]` optional extra：
+**Dependency**: 声明为 `pip install myreactagent[chroma]` optional extra：
 ```toml
 [project.optional-dependencies]
-memory = ["chromadb>=0.4.0", "tiktoken>=0.5.0"]
+memory = ["tiktoken>=0.5.0"]
+chroma = ["chromadb>=0.4.0"]
 litellm = ["litellm>=1.0.0"]
 ```
-`tiktoken` 亦放入 `[memory]` extra（核心包不强制安装）。
+`tiktoken` 放入 `[memory]` extra，ChromaDB 放入 `[chroma]` extra（核心包不强制安装）。
 
-**Fallback**: 若安装了 `[memory]` 但 embed API 调用失败，参照 hermes-agent 非致命异常处理：`except Exception → logger.warning → return []`。
+**Fallback**: 若安装了 `[chroma]` 但 embed API 调用失败，参照 hermes-agent 非致命异常处理：`except Exception → logger.warning → return []`。
 
 ---
 

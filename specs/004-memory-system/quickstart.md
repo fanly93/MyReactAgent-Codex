@@ -24,11 +24,12 @@ memory = ConversationMemory(
 agent = ReactAgent(
     tools=[...],
     system_prompt="你是一个帮助用户的助手。",
-    # 注入升级后的 ConversationMemory
+    max_tokens=4000,
+    token_counter=token_counter,
 )
 
 # 运行：超长对话自动截断，工具调用原子对保护
-result = await agent.run("请帮我分析这段很长的代码...")
+result = await agent.arun("请帮我分析这段很长的代码...")
 ```
 
 **验证方式（SC-001、SC-002）**:
@@ -83,11 +84,11 @@ agent = ReactAgent(
 )
 
 # 第一次会话
-result1 = await agent.run("我的代码风格偏好是 Google Python Style Guide")
+result1 = await agent.arun("我的代码风格偏好是 Google Python Style Guide")
 # → run() 完成后自动归档本次消息到 memory_service
 
 # 第二次会话（可以是同一 Agent 实例，也可以是新实例共享 memory_service）
-result2 = await agent.run("帮我写一个排序函数")
+result2 = await agent.arun("帮我写一个排序函数")
 # → run() 开始前自动检索相关记忆，注入"代码风格偏好"上下文
 # → Agent 回复中自然体现 Google Python Style Guide 风格
 ```
@@ -113,15 +114,15 @@ assert len(bob_entries) == 0  # Alice 的记忆对 Bob 不可见
 
 ---
 
-## 场景 4：向量语义检索——ChromaDB 实现（US2 生产级）
+## 场景 4：向量语义检索——内置 ChromaDB 适配器（US2 可选增强）
 
 ```python
-# 需安装：pip install myreactagent[memory]
+# 需安装：pip install myreactagent[chroma]
 from myreactagent.memory.service.chroma import ChromaMemoryService
 from myreactagent.llm.client import LLMClient
 
 llm = LLMClient(model="gpt-4o-mini")
-memory_service = ChromaMemoryService(llm=llm)  # chromadb in-process 模式
+memory_service = ChromaMemoryService(llm=llm)  # 可选内置 ChromaDB 适配器
 
 agent = ReactAgent(
     tools=[...],
@@ -130,9 +131,11 @@ agent = ReactAgent(
     user_id="user_alice",
 )
 
-# 使用方式与 InMemoryMemoryService 完全相同（接口透明替换）
-result = await agent.run("帮我回忆上次讨论的项目背景")
+# 使用方式与 InMemoryMemoryService 完全相同，因为二者都实现 BaseMemoryService
+result = await agent.arun("帮我回忆上次讨论的项目背景")
 ```
+
+开发者也可以自行实现 `BaseMemoryService`，接入 FAISS、Milvus、Pinecone、Qdrant、pgvector、Redis、PostgreSQL 或任意自定义存储。
 
 ---
 
@@ -145,7 +148,7 @@ agent = ReactAgent(
     user_id="user_alice",
 )
 
-result = await agent.run("这是一次测试对话，不需要归档")
+result = await agent.arun("这是一次测试对话，不需要归档")
 # → run() 完成后不自动归档
 
 # 手动决定归档重要对话
@@ -178,7 +181,7 @@ agent = ReactAgent(
 )
 
 # Agent 在推理过程中自主决定调用 recall_memory 工具
-result = await agent.run("上次那个 API 配置还有效吗？")
+result = await agent.arun("上次那个 API 配置还有效吗？")
 # → Agent 推理：需要查询历史 → 调用 recall_memory("API 配置")
 # → 获取相关记忆 → 基于记忆给出答案
 ```
@@ -216,7 +219,7 @@ agent = ReactAgent(
 
 ```bash
 # 运行 Phase 3 完成门控示例
-python examples/02_memory_agent.py
+.venv/bin/python examples/02_memory_agent.py
 
 # 预期输出（跨两次 run() 的记忆连贯性）：
 # [Run 1] 用户: 我偏好 Google Python Style Guide
@@ -225,8 +228,8 @@ python examples/02_memory_agent.py
 # [Run 2] Agent: 好的，按照 Google Python Style Guide 风格...（体现记忆）
 
 # 运行单元测试
-pytest tests/ -v
+.venv/bin/python -m pytest tests/ -v -m "not integration"
 
 # 运行集成测试（需真实 API Key）
-RUN_INTEGRATION_TESTS=1 pytest tests/ -v -m integration
+RUN_INTEGRATION_TESTS=1 .venv/bin/python -m pytest tests/ -v -m integration
 ```

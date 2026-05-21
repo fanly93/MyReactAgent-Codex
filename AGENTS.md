@@ -46,7 +46,7 @@
 | LLM 调用（核心） | `openai` SDK（OpenAI 及兼容协议提供商） |
 | LLM 调用（扩展） | `litellm`（可选，Phase 2 前置；支持 100+ provider） |
 | 数据验证 | `pydantic` v2 |
-| 向量存储 | `chromadb`（默认）/ `faiss-cpu`（可选） |
+| 长期记忆存储 | `BaseMemoryService` 可插拔抽象；默认 `InMemoryMemoryService`；`ChromaMemoryService` 为可选内置适配器 |
 | 异步框架 | `asyncio`（Phase 2 起引入） |
 | Web 服务 | `FastAPI`（Phase 4 引入） |
 | 测试框架 | `pytest` + `pytest-mock` |

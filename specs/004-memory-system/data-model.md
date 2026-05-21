@@ -9,14 +9,15 @@
 ```
 ReactAgent
   │
-  ├─── ConversationMemory (1:1，per run() 的短期记忆)
+  ├─── ConversationMemory (1:1，per Agent 实例的短期对话历史)
   │         └── Message[] (有序消息列表)
   │
   ├─── TokenCounter (1:1，注入到 ConversationMemory 和 ToolRegistry)
   │
-  └─── BaseMemoryService (0:1，可选长期记忆服务)
+  └─── BaseMemoryService (0:1，可选长期记忆服务；唯一稳定存储契约)
             ├── InMemoryMemoryService  (默认实现)
-            └── ChromaMemoryService   (可选，需安装 [memory] extra)
+            ├── ChromaMemoryService   (内置可选 ChromaDB 适配器，需安装 [chroma] extra)
+            └── CustomMemoryService   (开发者自定义，可接入任意存储)
                       └── MemoryEntry[] (向量化存储)
 ```
 
@@ -85,10 +86,16 @@ class ConversationMemory:
 1. `len(non_system_messages) > max_messages`（现有逻辑）
 2. `token_counter.count_messages(messages) > max_tokens`（新增）
 
-**保护区规则**（宪法 XIII，现有逻辑已实现，Phase 3 延伸到 token 维度）:
+**生命周期与归档边界**:
+- `ConversationMemory` 继续作为 `ReactAgent` 实例级短期历史，保留同一 Agent 对象内的多轮上下文，保持 Phase 2 行为兼容。
+- 每次 `run()` / `arun()` 会记录本次调用开始前的消息游标；长期记忆归档只归档本次 run 新增消息，不重复归档历史消息。
+- `run_session_id` 仅用于长期记忆条目的 `session_id` 字段；不改变 `CallbackEvent.session_id` 的 Agent 实例级语义。
+
+**截断保护规则**（宪法 XIII，现有逻辑已实现，Phase 3 延伸到 token 维度）:
 - `role=system` 永远保留
 - 所有 `tool_call + tool_result` 原子对整体保留
 - 最近 `keep_last_n` 轮完整对话保留
+- 若保护区自身已经超过 `max_tokens`，本次截断允许暂时超出 token 上限并发出 warning 事件；不得拆分 system prompt、工具调用原子对或最近 N 轮保护区。
 
 ---
 
@@ -163,6 +170,8 @@ class MemoryEntry(BaseModel):
 
 **文件**: `myreactagent/memory/service/base.py`（新建）
 
+`BaseMemoryService` 是长期记忆系统唯一稳定契约。框架核心、`ReactAgent` 和 `RecallMemoryTool` 只依赖该抽象，不依赖任何具体向量数据库。开发者可以通过实现该接口接入 ChromaDB、FAISS、Milvus、Pinecone、Qdrant、pgvector、Redis、PostgreSQL、对象存储或自定义检索系统。
+
 ```python
 class BaseMemoryService(ABC):
 
@@ -185,14 +194,15 @@ class BaseMemoryService(ABC):
     ) -> list[MemoryEntry]:
         """语义检索相关记忆，MUST 强制 user_id 过滤。"""
 
+    @abstractmethod
     async def delete(
         self,
         *,
         user_id: str,
         session_id: str | None = None,
     ) -> None:
-        """删除用户记忆（GDPR 合规）。默认实现为 NotImplementedError。"""
-        raise NotImplementedError
+        """删除用户记忆（GDPR 合规）。内置实现必须覆盖。"""
+        ...
 ```
 
 ---
@@ -226,8 +236,10 @@ class InMemoryMemoryService(BaseMemoryService):
 ## 7. ChromaMemoryService
 
 **文件**: `myreactagent/memory/service/chroma.py`（新建，可选）  
-**依赖**: `chromadb>=0.4.0`（optional `[memory]` extra）  
+**依赖**: `chromadb>=0.4.0`（optional `[chroma]` extra）
 **检索**: 余弦相似度向量检索 + `user_id` 元数据过滤
+
+`ChromaMemoryService` 是官方内置的可选 ChromaDB 适配器，用于展示 `BaseMemoryService` 的向量检索实现方式。它不是长期记忆的唯一实现，也不是框架核心依赖。
 
 ```python
 class ChromaMemoryService(BaseMemoryService):
@@ -246,6 +258,10 @@ class ChromaMemoryService(BaseMemoryService):
         # 2. chromadb.query(query_embeddings=[vec], n_results=top_k,
         #                   where={"user_id": user_id})  # 强制 user_id 过滤
         # 3. 构造 MemoryEntry 列表返回
+
+    async def delete(*, user_id, session_id=None) -> None:
+        # 使用 where={"user_id": user_id, ...} 删除指定用户范围内记忆
+        # session_id=None 删除该用户所有记忆；否则只删除指定会话
 ```
 
 ---
@@ -261,15 +277,16 @@ class ReactAgent:
     auto_archive: bool = True                         # run() 完成后自动归档
     user_id: str = "anonymous"                        # 用户标识
 
-    # run() 方法新增参数
-    async def run(
+    # run()/arun()/run_stream()/arun_stream() 均新增 run_session_id 参数
+    async def arun(
         self,
         user_message: str,
         run_session_id: str | None = None,  # None 时自动生成（复用现有 run_id）
     ) -> str:
+        start_index = len(self._memory.get_messages())
         # Pre-loop: 检索并注入长期记忆（若配置了 memory_service）
         # 推理循环（现有逻辑）
-        # Post-loop: auto_archive=True 时归档到长期记忆
+        # Post-loop: auto_archive=True 时归档本次 run 新增消息到长期记忆
 
     async def _inject_long_term_memories(
         self, user_message: str, run_id: str
@@ -305,6 +322,10 @@ def on_memory_add(self, event: CallbackEvent) -> None: pass
 
 # on_memory_add
 {"user_id": str, "session_id": str, "messages_count": int}
+
+# 记忆操作失败
+# 通过现有 on_error 发出，保持 callback 纯观测：
+# {"warning": True, "error_type": "MemoryServiceError", "error_message": str, "operation": str}
 ```
 
 ---
