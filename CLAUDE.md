@@ -206,6 +206,7 @@ which python
 ## 当前功能计划
 
 **功能**: 长短期记忆（Phase 3）  
-**下一步**: 运行 `/speckit-specify` 开始 Phase 3 规范编写  
+**规划文档**: `specs/004-memory-system/plan.md`  
+**下一步**: 运行 `/speckit-tasks` 生成任务拆分，然后 `/speckit-implement` 开始实现  
 **参考文档**: `specs/deferred-items.md`（DI-001、DI-002 为 Phase 3 主要延迟项）
 <!-- SPECKIT END -->
